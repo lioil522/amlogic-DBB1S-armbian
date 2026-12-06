@@ -91,7 +91,7 @@ jobs:
           print("Kernel config and patches verified against reference.json")
           PY
 
-      - name: Fetch the latest kernel source
+      - name: Fetch and patch the latest kernel source
         run: |
           src=/builder/compile-kernel/kernel/linux-6.18.y
           rm -rf "${src}"
@@ -108,24 +108,29 @@ jobs:
               echo "Unexpected kernel version on the ${B1S_KERNEL_SERIES} series: [ ${version} ]"
               exit 1
           }
-          for patch in build-armbian/armbian-files/different-files/s912-b1s/kernel/patches/*.patch; do
-              patch -p1 --dry-run --silent -d "${src}" -i "${GITHUB_WORKSPACE}/${patch}" || {
-                  echo "Patch does not apply to the latest ${B1S_KERNEL_SERIES} source: ${patch}"
+          # The compiler uses this same checkout. Leave fixes already present
+          # upstream in place and apply the remaining patches before building.
+          for patch in "${GITHUB_WORKSPACE}"/build-armbian/armbian-files/different-files/s912-b1s/kernel/patches/*.patch; do
+              if git -C "${src}" apply --reverse --check "${patch}" 2>/dev/null; then
+                  echo "Patch already present: ${patch##*/}"
+              elif git -C "${src}" apply "${patch}"; then
+                  echo "Applied patch: ${patch##*/}"
+              else
+                  echo "Patch conflicts with ${version} at ${commit}: ${patch##*/}" >&2
                   exit 1
-              }
+              fi
           done
           echo "B1S_KERNEL_SOURCE_COMMIT=${commit}" >> "${GITHUB_ENV}"
           echo "B1S_KERNEL_SOURCE_VERSION=${version}" >> "${GITHUB_ENV}"
-          echo "Latest ${B1S_KERNEL_SERIES} source is ${version} at ${commit}; both patches apply"
+          echo "Prepared ${B1S_KERNEL_SERIES} source ${version} at ${commit}"
 
-      - name: Stage the kernel config and patches
+      - name: Stage the kernel config
         run: |
           board=build-armbian/armbian-files/different-files/s912-b1s
-          mkdir -p b1s-kernel-ci/config b1s-kernel-ci/patch/common-kernel-patches
+          mkdir -p b1s-kernel-ci/config
           # The compile tool selects its template as config-<major>.<minor>.
           cp "${board}/kernel/config-6.18.48-ophub" b1s-kernel-ci/config/config-6.18
-          cp "${board}"/kernel/patches/*.patch b1s-kernel-ci/patch/common-kernel-patches/
-          sha256sum b1s-kernel-ci/config/config-6.18 b1s-kernel-ci/patch/common-kernel-patches/*.patch
+          sha256sum b1s-kernel-ci/config/config-6.18
 
       - name: Compile the kernel
         id: kernelbuild
@@ -139,8 +144,7 @@ jobs:
           kernel_toolchain: gcc
           kernel_sign: ${{ env.B1S_KERNEL_SIGN }}
           kernel_config: b1s-kernel-ci/config
-          kernel_patch: b1s-kernel-ci/patch
-          auto_patch: true
+          auto_patch: false
           delete_source: false
           enable_log: true
           compress_format: xz
@@ -205,8 +209,8 @@ jobs:
           gh_token: ${{ secrets.GITHUB_TOKEN }}
           body: |
             B1S kernel `${{ env.KERNEL_VERSION }}` built from `ophub/linux-6.18.y@${{ env.B1S_KERNEL_SOURCE_COMMIT }}`
-            with `config-6.18.48-ophub` and the B1S PHY PM / SFE patches.
-            The workflow verified both patches in the compiler source tree before packaging.
+            with `config-6.18.48-ophub` and the B1S PHY PM and SFE fixes.
+            The workflow verified both fixes in the compiler source tree before packaging.
             It replaces nothing else: select it explicitly with `armbian_kernel_exact`.
 
       - name: Remove the kernel build tree
@@ -275,6 +279,6 @@ jobs:
           gh_token: ${{ secrets.GITHUB_TOKEN }}
           body: |
             B1S image rebuilt with kernel `${{ env.KERNEL_VERSION }}`
-            (PHY PM and SFE patches applied) and the stage1 DTB compiled from source.
+            (with PHY PM and SFE fixes) and the stage1 DTB compiled from source.
             Default username: `root`, password: `1234`.
             The image still requires boot validation on a recoverable medium.
